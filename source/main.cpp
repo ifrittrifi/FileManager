@@ -21,6 +21,7 @@
 #include "ui.hpp"
 // #include "ams_su.h"
 #include "dmntcht.h"
+#include <usbhsfs.h>
 extern "C" {
 
     u32 __nx_applet_type = AppletType_LibraryApplet;
@@ -58,10 +59,13 @@ extern "C" {
         if (R_FAILED(rc = nifmInitialize(NifmServiceType_Admin))) {
             // fatalThrow(rc);
         }
+        usbHsFsSetFileSystemMountFlags(UsbHsFsMountFlags_ShowHiddenFiles);
+        usbHsFsInitialize(0);  // USB drives (FAT32 / exFAT); failure only means no USB support
 
     }
 
     void userAppExit(void) {
+        usbHsFsExit();
         hiddbgExit();
         nsExit();
         splExit();

@@ -67,14 +67,14 @@ CXXFLAGS	:= $(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti -fexceptions
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS	:= -lnanovg -ldeko3d -lnx `curl-config --libs`
+LIBS	:= -lnanovg -ldeko3d -lusbhsfs -lnx `curl-config --libs`
 #-lcurl `freetype-config --libs`
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing
 # include and lib
 #---------------------------------------------------------------------------------
-LIBDIRS	:= $(PORTLIBS) $(LIBNX) $(CURDIR)/nanovg/
+LIBDIRS	:= $(PORTLIBS) $(LIBNX) $(CURDIR)/nanovg/ $(CURDIR)/libusbhsfs
 
 #---------------------------------------------------------------------------------
 # no real need to edit anything past this point unless you need to add additional

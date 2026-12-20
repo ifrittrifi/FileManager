@@ -17,6 +17,14 @@ jobs:
           for i in 1 2 3 4 5; do dkp-pacman -Sy --noconfirm && break; echo "retry $i"; sleep 15; done
           dkp-pacman -S --noconfirm --needed switch-dev deko3d uam switch-curl switch-zlib switch-mbedtls switch-bzip2 switch-libjpeg-turbo switch-libpng switch-freetype
 
+      - name: Build libusbhsfs (USB drives, FAT32/exFAT)
+        run: |
+          apt-get update -qq && apt-get install -y -qq git
+          git clone https://github.com/ITotalJustice/libusbhsfs.git libusbhsfs
+          git -C libusbhsfs checkout 625269b
+          make -C libusbhsfs BUILD_TYPE=ISC BUILD_CFLAGS="-Wno-error" release -j2
+          ls -l libusbhsfs/lib
+
       - name: Build nanovg
         run: make -C nanovg -j2
 

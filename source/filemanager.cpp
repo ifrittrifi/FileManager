@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
+#include <usbhsfs.h>
 
 namespace air {
     u64 PadButtonsDown();
@@ -51,14 +52,24 @@ namespace air {
         constexpr float kW = 1280.0f, kH = 720.0f;
 
         // ---- helpers ------------------------------------------------------------------------------
+        // Paths on the SD card start with "/", paths on a USB drive with its mount name ("ums0:/").
+        size_t root_len(const std::string &p) {
+            const size_t c = p.find(':'), sl = p.find('/');
+            if (c != std::string::npos && (sl == std::string::npos || c < sl)) return std::min(p.size(), c + 2);
+            return 1;
+        }
+        bool is_root(const std::string &p) { return p.size() <= root_len(p); }
+        bool on_usb(const std::string &p) { return root_len(p) > 1; }
         std::string join(const std::string &dir, const std::string &name) {
-            if (dir.empty() || dir == "/") return "/" + name;
+            if (dir.empty()) return "/" + name;
+            if (dir.back() == '/') return dir + name;
             return dir + "/" + name;
         }
         std::string parent_of(const std::string &p) {
-            if (p.size() <= 1) return "/";
+            const size_t rl = root_len(p);
+            if (p.size() <= rl) return p;
             const size_t s = p.find_last_of('/');
-            if (s == std::string::npos || s == 0) return "/";
+            if (s == std::string::npos || s < rl) return p.substr(0, rl);
             return p.substr(0, s);
         }
         std::string base_of(const std::string &p) {
@@ -405,6 +416,23 @@ namespace air {
             return S_ISDIR(st.st_mode) ? rmdir(p.c_str()) == 0 : unlink(p.c_str()) == 0;
         }
 
+        // ---- USB drives (libusbhsfs) -----------------------------------------------------------------
+        std::vector<UsbHsFsDevice> usb_devices() {
+            static UsbHsFsDevice devs[0x20];
+            const u32 n = usbHsFsListMountedDevices(devs, 0x20);
+            return std::vector<UsbHsFsDevice>(devs, devs + n);
+        }
+        std::string usb_root(const UsbHsFsDevice &d) { return std::string(d.name) + (d.name[0] && d.name[strlen(d.name) - 1] == '/' ? "" : "/"); }
+        bool usb_read_only(const UsbHsFsDevice &d) { return d.write_protect || (d.flags & UsbHsFsMountFlags_ReadOnly); }
+        // the drive that a path belongs to (nullptr: SD card or unknown)
+        bool usb_find(const std::string &path, UsbHsFsDevice &out) {
+            if (!on_usb(path)) return false;
+            const std::string r = path.substr(0, root_len(path));
+            for (auto &d : usb_devices())
+                if (usb_root(d) == r) { out = d; return true; }
+            return false;
+        }
+
         struct Entry {
             std::string name;
             bool dir = false;
@@ -626,6 +654,7 @@ namespace air {
             int m_sort = 0;                  // 0 name, 1 size, 2 date
             struct Clip { std::vector<std::string> paths; bool move = false; } m_clip;
             Repeat m_up, m_down;
+            u32 m_usb_tick = 0;
             static constexpr int kRows = 10;
 
             void reload(const std::string &select = "") {
@@ -679,7 +708,10 @@ namespace air {
                 reload(select);
             }
             void go_up() {
-                if (m_path == "/") return;
+                if (is_root(m_path)) {
+                    if (on_usb(m_path)) enter_dir("/");  // top of a USB drive: back to the SD card
+                    return;
+                }
                 const std::string child = base_of(m_path);
                 enter_dir(parent_of(m_path), child);
             }
@@ -841,10 +873,39 @@ namespace air {
                 if (!requestKeyboardLine("Go to path", "Folder on the SD card", m_path.c_str(), buf, 400)) return;
                 std::string p = buf;
                 if (p.compare(0, 5, "sdmc:") == 0) p = p.substr(5);
-                if (p.empty() || p[0] != '/') p = "/" + p;
-                while (p.size() > 1 && p.back() == '/') p.pop_back();
+                if (p.find(':') == std::string::npos && (p.empty() || p[0] != '/')) p = "/" + p;
+                if (p.find(':') != std::string::npos && p.back() == ':') p += "/";
+                { const size_t rl = root_len(p); while (p.size() > rl && p.back() == '/') p.pop_back(); }
                 if (!is_dir(p)) { show_message("Go to path", "That folder does not exist."); return; }
                 enter_dir(p);
+            }
+            void do_drives() {
+                const auto devs = usb_devices();
+                std::vector<std::string> items = {"SD card (sdmc:)"}, roots = {"/"};
+                for (auto &d : devs) {
+                    char b[256];
+                    snprintf(b, sizeof(b), "%s %s - %s - %u GB%s", d.name, d.product_name, LIBUSBHSFS_FS_TYPE_STR(d.fs_type),
+                             (u32)(d.capacity / 1024 / 1024 / 1024), usb_read_only(d) ? " (read-only)" : "");
+                    items.push_back(b);
+                    roots.push_back(usb_root(d));
+                }
+                std::vector<std::string> msg;
+                if (devs.empty()) msg.push_back("No USB drive found. Plug it in, then try again.");
+                dlog("drives: %u usb device(s), physical %u", (u32)devs.size(), usbHsFsGetPhysicalDeviceCount());
+                auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
+                ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Drives", msg, items, std::vector<bool>{}, [self, roots](int c) {
+                    if (c < 0 || c >= (int)roots.size()) return;
+                    self->enter_dir(roots[c]);
+                    if (c > 0 && !is_dir(roots[c])) show_message("Drives", "Cannot open this drive.");
+                }));
+            }
+            void do_eject() {
+                UsbHsFsDevice d;
+                if (!usb_find(m_path, d)) return;
+                dlog("eject %s", d.name);
+                usbHsFsUnmountDevice(&d, true);
+                enter_dir("/");
+                show_message("Eject", "The drive was unmounted. You can unplug it now.");
             }
             void options() {
                 const auto t = targets();
@@ -853,8 +914,10 @@ namespace air {
                 static const char *const sortn[] = {"Name", "Size", "Date"};
                 std::vector<std::string> items = {
                     "Copy", "Cut", "Paste" + (m_clip.paths.empty() ? std::string() : " (" + std::to_string(m_clip.paths.size()) + ")"), "Delete", "Rename",
-                    "New folder", "New file", "Edit as text", "Select all", "Clear selection", std::string("Sort: ") + sortn[m_sort], "Go to path", "Exit"};
-                std::vector<bool> en = {any, any, !m_clip.paths.empty(), any, one, true, true, one && !m_list[m_cur].dir, !m_list.empty(), !m_marked.empty(), true, true, true};
+                    "New folder", "New file", "Edit as text", "Select all", "Clear selection", std::string("Sort: ") + sortn[m_sort], "Go to path", "Drives (SD card / USB)", "Eject USB drive", "Exit"};
+                UsbHsFsDevice cur_dev;
+                const bool on_dev = usb_find(m_path, cur_dev);
+                std::vector<bool> en = {any, any, !m_clip.paths.empty(), any, one, true, true, one && !m_list[m_cur].dir, !m_list.empty(), !m_marked.empty(), true, true, true, on_dev, true};
                 auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
                 std::string title = m_marked.empty() ? "Options" : "Options (" + std::to_string(m_marked.size()) + " marked)";
                 ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), title, std::vector<std::string>{}, items, en, [self, t](int c) {
@@ -876,7 +939,9 @@ namespace air {
                             break;
                         }
                         case 11: self->do_goto(); break;
-                        case 12: request_exit(); break;
+                        case 12: self->do_drives(); break;
+                        case 13: self->do_eject(); break;
+                        case 14: request_exit(); break;
                         default: break;
                     }
                 }));
@@ -903,6 +968,10 @@ namespace air {
                 if ((kd & HidNpadButton_R) && !m_list.empty()) { m_cur = std::min(m_list.size() - 1, m_cur + kRows); keep_visible(); }
                 if ((kd & HidNpadButton_ZL) && !m_list.empty()) { m_cur = 0; keep_visible(); }
                 if ((kd & HidNpadButton_ZR) && !m_list.empty()) { m_cur = m_list.size() - 1; keep_visible(); }
+                if (on_usb(m_path) && (++m_usb_tick % 60) == 0) {
+                    UsbHsFsDevice d;
+                    if (!usb_find(m_path, d)) { dlog("drive removed: %s", m_path.c_str()); enter_dir("/"); show_message("Drive", "The USB drive was removed."); return; }
+                }
                 if (kd & HidNpadButton_A) open_current();
                 else if (kd & HidNpadButton_B) go_up();
                 else if ((kd & HidNpadButton_X) && m_cur < m_list.size()) {
@@ -914,7 +983,7 @@ namespace air {
             }
             virtual void Draw(NVGcontext *vg, u64 ns) override {
                 panel_bg(vg);
-                clip_text(vg, 40, 38, 900, 26, nvgRGB(255, 255, 255), ("sdmc:" + m_path).c_str());
+                clip_text(vg, 40, 38, 900, 26, nvgRGB(255, 255, 255), (on_usb(m_path) ? m_path : "sdmc:" + m_path).c_str());
                 char t[96];
                 snprintf(t, sizeof(t), "%u items%s", (u32)m_list.size(), m_marked.empty() ? "" : ("   " + std::to_string(m_marked.size()) + " marked").c_str());
                 text(vg, kW - 40, 38, 20, nvgRGB(170, 176, 195), t, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
@@ -960,7 +1029,7 @@ namespace air {
                     nvgFill(vg);
                 }
                 line(vg, 640);
-                std::string hint = "A Open   B Up   X Mark   Y Options   - Refresh   L/R Page   + Exit";
+                std::string hint = "A Open   B Up   X Mark   Y Options (paste, drives)   - Refresh   L/R Page   + Exit";
                 if (!m_clip.paths.empty()) hint = std::string(m_clip.move ? "Cut" : "Copied") + ": " + std::to_string(m_clip.paths.size()) + " item(s) - open Options to paste        " + hint;
                 clip_text(vg, 40, 678, kW - 80, 19, nvgRGBA(255, 255, 255, 170), hint.c_str());
             }
