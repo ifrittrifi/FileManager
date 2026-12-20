@@ -4,6 +4,7 @@
 #include "ui_util.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdarg>
 #include <cmath>
 #include <cstdio>
@@ -82,7 +83,12 @@ namespace air {
         }
         bool is_dir(const std::string &p) {
             struct stat st;
-            return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+            if (stat(p.c_str(), &st) == 0) return S_ISDIR(st.st_mode);
+            if (is_root(p)) {  // the top of a drive often has no stat(), opening it is the real test
+                DIR *d = opendir(p.c_str());
+                if (d) { closedir(d); return true; }
+            }
+            return false;
         }
         std::string lower(std::string s) {
             for (auto &c : s) c = (char)tolower((unsigned char)c);
@@ -660,6 +666,7 @@ namespace air {
             void reload(const std::string &select = "") {
                 m_list.clear();
                 DIR *d = opendir(m_path.c_str());
+                if (!d) dlog("opendir failed: %s (errno %d)", m_path.c_str(), errno);
                 if (d) {
                     while (dirent *e = readdir(d)) {
                         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -896,7 +903,13 @@ namespace air {
                 ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Drives", msg, items, std::vector<bool>{}, [self, roots](int c) {
                     if (c < 0 || c >= (int)roots.size()) return;
                     self->enter_dir(roots[c]);
-                    if (c > 0 && !is_dir(roots[c])) show_message("Drives", "Cannot open this drive.");
+                    if (c > 0) {
+                        DIR *t = opendir(roots[c].c_str());
+                        const int err = errno;
+                        if (t) closedir(t);
+                        dlog("open drive %s: %s (errno %d)", roots[c].c_str(), t ? "ok" : "failed", t ? 0 : err);
+                        if (!t) show_message("Drives", "Cannot open this drive (error " + std::to_string(err) + ", see debug.log).");
+                    }
                 }));
             }
             void do_eject() {
