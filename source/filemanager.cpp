@@ -761,13 +761,10 @@ namespace air {
                     clash.push_back(base_of(src));
                 }
                 if (clash.empty()) { run_paste(false); return; }
-                std::vector<std::string> msg;
-                msg.push_back(clash[0] + (clash.size() > 1 ? "  and " + std::to_string(clash.size() - 1) + " more" : std::string()));
-                msg.push_back(clash.size() > 1 ? "already exist here. Replace them?" : "already exists here. Replace it?");
-                msg.push_back("Same-name files are replaced, other files in the folder stay.");
                 auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
-                ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Replace?", msg, std::vector<std::string>{"Replace", "Cancel"}, std::vector<bool>{},
-                                                       [self](int c) { if (c == 0) self->run_paste(true); }));
+                ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "File already exists!", std::vector<std::string>{"Overwrite file?"},
+                                                       std::vector<std::string>{"Cancel", "Replace"}, std::vector<bool>{},
+                                                       [self](int c) { if (c == 1) self->run_paste(true); }));
             }
             void run_paste(bool replace) {
                 if (m_clip.paths.empty()) return;
