@@ -745,9 +745,32 @@ namespace air {
             }
 
             // -- operations --
+            // Paste: when an item with the same name is already here, ask first: Replace or Cancel.
             void do_paste() {
                 if (m_clip.paths.empty()) return;
-                dlog("%s %u item(s) -> %s", m_clip.move ? "move" : "copy", (u32)m_clip.paths.size(), m_path.c_str());
+                std::vector<std::string> clash;
+                for (auto &src : m_clip.paths) {
+                    if (!exists(src)) continue;
+                    if (m_clip.move && parent_of(src) == m_path) continue;
+                    const std::string dst = join(m_path, base_of(src));
+                    if (dst == src || !exists(dst)) continue;
+                    if (src.compare(0, dst.size() + 1, dst + "/") == 0) {
+                        show_message("Paste", "Cannot replace a folder that contains the item being pasted.");
+                        return;
+                    }
+                    clash.push_back(base_of(src));
+                }
+                if (clash.empty()) { run_paste(false); return; }
+                std::vector<std::string> msg;
+                msg.push_back(clash[0] + (clash.size() > 1 ? "  and " + std::to_string(clash.size() - 1) + " more" : std::string()));
+                msg.push_back(clash.size() > 1 ? "already exist here. Replace them?" : "already exists here. Replace it?");
+                auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
+                ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Replace?", msg, std::vector<std::string>{"Replace", "Cancel"}, std::vector<bool>{},
+                                                       [self](int c) { if (c == 0) self->run_paste(true); }));
+            }
+            void run_paste(bool replace) {
+                if (m_clip.paths.empty()) return;
+                dlog("%s %u item(s) -> %s%s", m_clip.move ? "move" : "copy", (u32)m_clip.paths.size(), m_path.c_str(), replace ? " (replace)" : "");
                 auto job = std::make_shared<CopyJob>();
                 job->move = m_clip.move;
                 for (auto &src : m_clip.paths) {
@@ -758,7 +781,15 @@ namespace air {
                         return;
                     }
                     if (m_clip.move && parent_of(src) == m_path) continue;  // already here
-                    const std::string dst = unique_path(m_path, base_of(src), d);
+                    std::string dst = join(m_path, base_of(src));
+                    if (dst == src) {
+                        dst = unique_path(m_path, base_of(src), d);  // copy into its own folder: numbered copy
+                    } else if (exists(dst)) {
+                        if (!replace) continue;
+                        std::vector<std::string> all;  // replace: the old item goes first
+                        collect_delete(all, dst);
+                        for (auto &q : all) remove_one(q);
+                    }
                     if (m_clip.move && rename(src.c_str(), dst.c_str()) == 0) continue;  // same card: instant
                     expand(*job, src, dst);
                     if (m_clip.move) job->remove_after.push_back(src);
