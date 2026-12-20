@@ -4,6 +4,7 @@
 #include "ui_util.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdarg>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -24,7 +25,28 @@ namespace air {
     void ScreenSize(u32 *w, u32 *h);
     bool requestKeyboardLine(const char *header, const char *sub, const char *initial, char *out, size_t maxLength);
 
+    extern char g_nro_path[512];  // set in main()
+
     namespace {
+        // <nro folder>/debug.log (falls back to /switch/FileManager)
+        std::string nro_dir() {
+            std::string p = g_nro_path;
+            if (p.compare(0, 5, "sdmc:") == 0) p = p.substr(5);
+            const size_t sl = p.find_last_of('/');
+            if (p.empty() || p[0] != '/' || sl == std::string::npos || sl == 0) return "/switch/FileManager";
+            return p.substr(0, sl);
+        }
+        void dlog(const char *fmt, ...) {
+            static const std::string path = nro_dir() + "/debug.log";
+            FILE *f = fopen(path.c_str(), "ab");
+            if (!f) return;
+            va_list a;
+            va_start(a, fmt);
+            vfprintf(f, fmt, a);
+            va_end(a);
+            fputc('\n', f);
+            fclose(f);
+        }
         const char *const kFont = "switch-standard";
         constexpr float kW = 1280.0f, kH = 720.0f;
 
@@ -188,6 +210,7 @@ namespace air {
         };
 
         void show_message(const char *title, const std::string &msg) {
+            dlog("message: %s - %s", title, msg.c_str());
             ChangeMenu(std::make_shared<MessageMenu>(get_current_menu(), title, msg.c_str()));
         }
 
@@ -474,6 +497,7 @@ namespace air {
                     return false;
                 }
                 m_saved_depth = m_undo.size();
+                dlog("saved: %s (%u lines)", m_path.c_str(), (u32)m_lines.size());
                 return true;
             }
             void close() {
@@ -677,6 +701,7 @@ namespace air {
                 show_message(e.name.c_str(), fmt_size(e.size) + "  " + fmt_date(e.mtime) + "\nNot a known text type. Use Y > Edit as text to open it anyway.");
             }
             void open_editor(const std::string &p) {
+                dlog("edit: %s", p.c_str());
                 auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
                 auto ed = std::make_shared<TextEditorMenu>(get_current_menu(), p, [self]() { self->reload(); });
                 if (!ed->error.empty()) { show_message(base_of(p).c_str(), ed->error); return; }
@@ -686,6 +711,7 @@ namespace air {
             // -- operations --
             void do_paste() {
                 if (m_clip.paths.empty()) return;
+                dlog("%s %u item(s) -> %s", m_clip.move ? "move" : "copy", (u32)m_clip.paths.size(), m_path.c_str());
                 auto job = std::make_shared<CopyJob>();
                 job->move = m_clip.move;
                 for (auto &src : m_clip.paths) {
@@ -753,6 +779,7 @@ namespace air {
             void do_delete() {
                 const auto t = targets();
                 if (t.empty()) return;
+                dlog("delete: %u item(s) in %s", (u32)t.size(), m_path.c_str());
                 std::vector<std::string> msg;
                 if (t.size() == 1) msg.push_back(base_of(t[0]));
                 else msg.push_back(std::to_string(t.size()) + " items");
@@ -857,6 +884,7 @@ namespace air {
 
            public:
             BrowserMenu() : Menu(nullptr) {
+                dlog("File Manager started");
                 m_path = "/switch";
                 if (!is_dir(m_path)) m_path = "/";
                 reload();
