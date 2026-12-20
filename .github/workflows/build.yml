@@ -1,0 +1,35 @@
+name: Build File Manager
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          for i in 1 2 3 4 5; do dkp-pacman -Sy --noconfirm && break; echo "retry $i"; sleep 15; done
+          dkp-pacman -S --noconfirm --needed switch-dev deko3d uam switch-curl switch-zlib switch-mbedtls switch-bzip2 switch-libjpeg-turbo switch-libpng switch-freetype
+
+      - name: Build nanovg
+        run: make -C nanovg -j2
+
+      - name: Build File Manager
+        run: make -j2
+
+      - name: Collect output
+        run: |
+          mkdir -p out/switch/FileManager
+          cp FileManager.nro out/switch/FileManager/
+          ls -l out/switch/FileManager
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileManager
+          path: out
