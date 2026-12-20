@@ -715,10 +715,7 @@ namespace air {
                 reload(select);
             }
             void go_up() {
-                if (is_root(m_path)) {
-                    if (on_usb(m_path)) enter_dir("/");  // top of a USB drive: back to the SD card
-                    return;
-                }
+                if (is_root(m_path)) { m_home = true; refresh_home(); return; }  // top of a storage: back to the storage list
                 const std::string child = base_of(m_path);
                 enter_dir(parent_of(m_path), child);
             }
@@ -886,38 +883,103 @@ namespace air {
                 if (!is_dir(p)) { show_message("Go to path", "That folder does not exist."); return; }
                 enter_dir(p);
             }
-            void do_drives() {
-                const auto devs = usb_devices();
-                std::vector<std::string> items = {"SD card (sdmc:)"}, roots = {"/"};
-                for (auto &d : devs) {
+            // ---- start screen: SD card and USB drives (like DBI), refreshed when a drive is plugged in or removed ----
+            struct HomeItem { std::string label, sub, root; bool usb; };
+            std::vector<HomeItem> m_homeItems;
+            size_t m_hcur = 0;
+            bool m_home = true;
+            u32 m_home_tick = 0;
+
+            void refresh_home() {
+                std::string keep = m_hcur < m_homeItems.size() ? m_homeItems[m_hcur].root : "";
+                m_homeItems.clear();
+                m_homeItems.push_back({"SD Card", "sdmc:", "/", false});
+                for (auto &d : usb_devices()) {
                     char b[256];
-                    snprintf(b, sizeof(b), "%s %s - %s - %u GB%s", d.name, d.product_name, LIBUSBHSFS_FS_TYPE_STR(d.fs_type),
-                             (u32)(d.capacity / 1024 / 1024 / 1024), usb_read_only(d) ? " (read-only)" : "");
-                    items.push_back(b);
-                    roots.push_back(usb_root(d));
+                    snprintf(b, sizeof(b), "%s - %s - %u GB%s", LIBUSBHSFS_FS_TYPE_STR(d.fs_type), d.name, (u32)(d.capacity / 1024 / 1024 / 1024),
+                             usb_read_only(d) ? " - read-only" : "");
+                    std::string label = std::string("USB drive (") + (d.product_name[0] ? d.product_name : d.manufacturer[0] ? d.manufacturer : "storage") + ")";
+                    m_homeItems.push_back({label, b, usb_root(d), true});
                 }
-                std::vector<std::string> msg;
-                if (devs.empty()) msg.push_back("No USB drive found. Plug it in, then try again.");
-                dlog("drives: %u usb device(s), physical %u", (u32)devs.size(), usbHsFsGetPhysicalDeviceCount());
-                auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
-                ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Drives", msg, items, std::vector<bool>{}, [self, roots](int c) {
-                    if (c < 0 || c >= (int)roots.size()) return;
-                    self->enter_dir(roots[c]);
-                    if (c > 0) {
-                        DIR *t = opendir(roots[c].c_str());
-                        const int err = errno;
-                        if (t) closedir(t);
-                        dlog("open drive %s: %s (errno %d)", roots[c].c_str(), t ? "ok" : "failed", t ? 0 : err);
-                        if (!t) show_message("Drives", "Cannot open this drive (error " + std::to_string(err) + ", see debug.log).");
+                m_hcur = 0;
+                for (size_t i = 0; i < m_homeItems.size(); i++)
+                    if (m_homeItems[i].root == keep) m_hcur = i;
+            }
+            void open_home_item() {
+                if (m_hcur >= m_homeItems.size()) return;
+                const HomeItem it = m_homeItems[m_hcur];
+                if (it.usb) {
+                    DIR *t = opendir(it.root.c_str());
+                    const int err = errno;
+                    if (t) closedir(t);
+                    dlog("open drive %s: %s (errno %d)", it.root.c_str(), t ? "ok" : "failed", t ? 0 : err);
+                    if (!t) { show_message("USB drive", "Cannot open this drive (error " + std::to_string(err) + ", see debug.log)."); return; }
+                }
+                m_home = false;
+                enter_dir(it.root == "/" && is_dir("/switch") ? "/switch" : it.root);
+            }
+            void update_home(u64 kd, u64 kh) {
+                if ((++m_home_tick % 30) == 0) refresh_home();
+                if (m_up.step(kd & HidNpadButton_Up, kh & HidNpadButton_Up) && !m_homeItems.empty()) m_hcur = m_hcur > 0 ? m_hcur - 1 : m_homeItems.size() - 1;
+                if (m_down.step(kd & HidNpadButton_Down, kh & HidNpadButton_Down) && !m_homeItems.empty()) m_hcur = (m_hcur + 1) % m_homeItems.size();
+                if (kd & HidNpadButton_A) open_home_item();
+                else if ((kd & HidNpadButton_X) && m_hcur < m_homeItems.size() && m_homeItems[m_hcur].usb) {  // eject
+                    const std::string root = m_homeItems[m_hcur].root;
+                    for (auto &d : usb_devices())
+                        if (usb_root(d) == root) {
+                            dlog("eject %s", d.name);
+                            usbHsFsUnmountDevice(&d, true);
+                            show_message("Eject", "The drive was unmounted. You can unplug it now.");
+                        }
+                    refresh_home();
+                } else if (kd & HidNpadButton_Minus) refresh_home();
+                else if (kd & HidNpadButton_Plus) request_exit();
+            }
+            void draw_home(NVGcontext *vg, u64 ns) {
+                panel_bg(vg);
+                text(vg, 40, 38, 28, nvgRGB(255, 255, 255), "File Manager");
+                text(vg, kW - 40, 38, 20, nvgRGB(170, 176, 195), "Storage", NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+                line(vg, 72);
+                const float y0 = 100, rowh = 84;
+                for (size_t i = 0; i < m_homeItems.size() && i < 6; i++) {
+                    const HomeItem &it = m_homeItems[i];
+                    const float y = y0 + i * rowh;
+                    if (i == m_hcur) select_bar(vg, 30, y, kW - 60, rowh - 8, ns);
+                    // icon: SD card or USB plug
+                    nvgBeginPath(vg);
+                    if (!it.usb) {
+                        nvgRoundedRect(vg, 56, y + 14, 38, 48, 5);
+                        nvgFillColor(vg, nvgRGB(90, 150, 240));
+                        nvgFill(vg);
+                        for (int k = 0; k < 4; k++) {
+                            nvgBeginPath(vg);
+                            nvgRect(vg, 62 + k * 7, y + 18, 4, 10);
+                            nvgFillColor(vg, nvgRGB(240, 220, 120));
+                            nvgFill(vg);
+                        }
+                    } else {
+                        nvgRoundedRect(vg, 50, y + 22, 56, 30, 5);
+                        nvgFillColor(vg, nvgRGB(200, 205, 215));
+                        nvgFill(vg);
+                        nvgBeginPath(vg);
+                        nvgRect(vg, 106, y + 30, 12, 14);
+                        nvgFillColor(vg, nvgRGB(240, 220, 120));
+                        nvgFill(vg);
                     }
-                }));
+                    text(vg, 140, y + 26, 28, nvgRGB(255, 255, 255), it.label.c_str());
+                    text(vg, 140, y + 56, 20, nvgRGB(190, 196, 215), it.sub.c_str());
+                }
+                if (m_homeItems.size() == 1) text(vg, kW / 2, 330, 22, nvgRGBA(255, 255, 255, 120), "Plug in a USB drive and it appears here.", NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+                line(vg, 640);
+                text(vg, kW / 2, 678, 19, nvgRGBA(255, 255, 255, 170), "A Open   X Eject USB drive   - Refresh   + Exit", NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
             }
             void do_eject() {
                 UsbHsFsDevice d;
                 if (!usb_find(m_path, d)) return;
                 dlog("eject %s", d.name);
                 usbHsFsUnmountDevice(&d, true);
-                enter_dir("/");
+                m_home = true;
+                refresh_home();
                 show_message("Eject", "The drive was unmounted. You can unplug it now.");
             }
             void options() {
@@ -927,7 +989,7 @@ namespace air {
                 static const char *const sortn[] = {"Name", "Size", "Date"};
                 std::vector<std::string> items = {
                     "Copy", "Cut", "Paste" + (m_clip.paths.empty() ? std::string() : " (" + std::to_string(m_clip.paths.size()) + ")"), "Delete", "Rename",
-                    "New folder", "New file", "Edit as text", "Select all", "Clear selection", std::string("Sort: ") + sortn[m_sort], "Go to path", "Drives (SD card / USB)", "Eject USB drive", "Exit"};
+                    "New folder", "New file", "Edit as text", "Select all", "Clear selection", std::string("Sort: ") + sortn[m_sort], "Go to path", "Storage list", "Eject USB drive", "Exit"};
                 UsbHsFsDevice cur_dev;
                 const bool on_dev = usb_find(m_path, cur_dev);
                 std::vector<bool> en = {any, any, !m_clip.paths.empty(), any, one, true, true, one && !m_list[m_cur].dir, !m_list.empty(), !m_marked.empty(), true, true, true, on_dev, true};
@@ -952,7 +1014,7 @@ namespace air {
                             break;
                         }
                         case 11: self->do_goto(); break;
-                        case 12: self->do_drives(); break;
+                        case 12: self->m_home = true; self->refresh_home(); break;
                         case 13: self->do_eject(); break;
                         case 14: request_exit(); break;
                         default: break;
@@ -963,12 +1025,14 @@ namespace air {
            public:
             BrowserMenu() : Menu(nullptr) {
                 dlog("File Manager started");
+                refresh_home();
                 m_path = "/switch";
                 if (!is_dir(m_path)) m_path = "/";
                 reload();
             }
             virtual void Update(u64 ns) override {
                 const u64 kd = PadButtonsDown(), kh = PadButtonsHeld();
+                if (m_home) { update_home(kd, kh); return; }
                 if (m_up.step(kd & HidNpadButton_Up, kh & HidNpadButton_Up) && !m_list.empty()) {
                     m_cur = m_cur > 0 ? m_cur - 1 : m_list.size() - 1;
                     keep_visible();
@@ -983,7 +1047,7 @@ namespace air {
                 if ((kd & HidNpadButton_ZR) && !m_list.empty()) { m_cur = m_list.size() - 1; keep_visible(); }
                 if (on_usb(m_path) && (++m_usb_tick % 60) == 0) {
                     UsbHsFsDevice d;
-                    if (!usb_find(m_path, d)) { dlog("drive removed: %s", m_path.c_str()); enter_dir("/"); show_message("Drive", "The USB drive was removed."); return; }
+                    if (!usb_find(m_path, d)) { dlog("drive removed: %s", m_path.c_str()); m_home = true; refresh_home(); show_message("Drive", "The USB drive was removed."); return; }
                 }
                 if (kd & HidNpadButton_A) open_current();
                 else if (kd & HidNpadButton_B) go_up();
@@ -995,6 +1059,7 @@ namespace air {
                 else if (kd & HidNpadButton_Plus) request_exit();
             }
             virtual void Draw(NVGcontext *vg, u64 ns) override {
+                if (m_home) { draw_home(vg, ns); return; }
                 panel_bg(vg);
                 clip_text(vg, 40, 38, 900, 26, nvgRGB(255, 255, 255), (on_usb(m_path) ? m_path : "sdmc:" + m_path).c_str());
                 char t[96];
@@ -1042,7 +1107,7 @@ namespace air {
                     nvgFill(vg);
                 }
                 line(vg, 640);
-                std::string hint = "A Open   B Up   X Mark   Y Options (paste, drives)   - Refresh   L/R Page   + Exit";
+                std::string hint = "A Open   B Up   X Mark   Y Options   - Refresh   L/R Page   + Exit";
                 if (!m_clip.paths.empty()) hint = std::string(m_clip.move ? "Cut" : "Copied") + ": " + std::to_string(m_clip.paths.size()) + " item(s) - open Options to paste        " + hint;
                 clip_text(vg, 40, 678, kW - 80, 19, nvgRGBA(255, 255, 255, 170), hint.c_str());
             }
