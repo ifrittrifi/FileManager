@@ -916,7 +916,7 @@ namespace air {
                     if (!t) { show_message("USB drive", "Cannot open this drive (error " + std::to_string(err) + ", see debug.log)."); return; }
                 }
                 m_home = false;
-                enter_dir(it.root == "/" && is_dir("/switch") ? "/switch" : it.root);
+                enter_dir(it.root);
             }
             void update_home(u64 kd, u64 kh) {
                 if ((++m_home_tick % 30) == 0) refresh_home();
