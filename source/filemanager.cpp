@@ -140,6 +140,22 @@ namespace air {
             }
             return p;
         }
+        // True when pasting src onto dst would overwrite something: a file with the same name, or a folder that
+        // holds a file with the same relative name. Two folders with the same name alone are only merged.
+        bool has_conflict(const std::string &src, const std::string &dst) {
+            if (!exists(dst)) return false;
+            if (!(is_dir(src) && is_dir(dst))) return true;
+            DIR *d = opendir(src.c_str());
+            if (!d) return false;
+            bool c = false;
+            struct dirent *e;
+            while (!c && (e = readdir(d)) != nullptr) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                c = has_conflict(join(src, e->d_name), join(dst, e->d_name));
+            }
+            closedir(d);
+            return c;
+        }
         bool name_ok(const char *n) {
             if (!n[0]) return false;
             if (!strcmp(n, ".") || !strcmp(n, "..")) return false;
@@ -240,6 +256,7 @@ namespace air {
             std::function<void(int)> m_done;
             int m_cur = 0;
             Repeat m_up, m_down;
+            bool horiz() const { return m_items.size() >= 2 && m_items.size() <= 3; }  // confirmations: buttons side by side
 
            public:
             PopupMenu(std::shared_ptr<Menu> prev, std::string title, std::vector<std::string> msg, std::vector<std::string> items,
@@ -259,8 +276,10 @@ namespace air {
             }
             virtual void Update(u64 ns) override {
                 const u64 kd = PadButtonsDown(), kh = PadButtonsHeld();
-                if (m_up.step(kd & HidNpadButton_Up, kh & HidNpadButton_Up)) move(-1);
-                if (m_down.step(kd & HidNpadButton_Down, kh & HidNpadButton_Down)) move(1);
+                const u64 pv = horiz() ? HidNpadButton_Left : HidNpadButton_Up;
+                const u64 nx = horiz() ? HidNpadButton_Right : HidNpadButton_Down;
+                if (m_up.step(kd & pv, kh & pv)) move(-1);
+                if (m_down.step(kd & nx, kh & nx)) move(1);
                 if (kd & HidNpadButton_B) {
                     auto f = m_done;
                     ReturnToPreviousMenu();
@@ -283,7 +302,7 @@ namespace air {
                 const float rowh = 46.0f;
                 const float w = 560.0f;
                 const float msgh = m_msg.empty() ? 0.0f : m_msg.size() * 30.0f + 10.0f;
-                const float visible = std::min<float>((float)m_items.size(), 9.0f);
+                const float visible = horiz() ? 1.0f : std::min<float>((float)m_items.size(), 9.0f);
                 const float h = 74.0f + msgh + visible * rowh + 16.0f;
                 const float x = kW / 2 - w / 2, y = kH / 2 - h / 2;
                 nvgBeginPath(vg);
@@ -302,6 +321,24 @@ namespace air {
                     yy += 30;
                 }
                 if (!m_msg.empty()) yy += 10;
+                if (horiz()) {
+                    const int n = (int)m_items.size();
+                    const float gap = 14.0f, bw = (w - 36.0f - gap * (n - 1)) / n;
+                    for (int i = 0; i < n; i++) {
+                        const float bx = x + 18 + i * (bw + gap);
+                        if (i == m_cur) select_bar(vg, bx, yy, bw, rowh - 4, ns);
+                        else {
+                            nvgBeginPath(vg);
+                            nvgRoundedRect(vg, bx, yy, bw, rowh - 4, 8.0f);
+                            nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 70));
+                            nvgStrokeWidth(vg, 1.5f);
+                            nvgStroke(vg);
+                        }
+                        text(vg, bx + bw / 2, yy + rowh / 2 - 2, 24, m_enabled[i] ? nvgRGB(255, 255, 255) : nvgRGBA(255, 255, 255, 90), m_items[i].c_str(),
+                             NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+                    }
+                    return;
+                }
                 int first = 0;
                 if ((int)m_items.size() > 9) first = std::max(0, std::min(m_cur - 4, (int)m_items.size() - 9));
                 for (int i = first; i < (int)m_items.size() && i < first + 9; i++) {
@@ -758,6 +795,7 @@ namespace air {
                         show_message("Paste", "Cannot paste into a folder that contains the item being pasted.");
                         return;
                     }
+                    if (!has_conflict(src, dst)) continue;  // same folder name alone is not a clash
                     clash.push_back(base_of(src));
                 }
                 if (clash.empty()) { run_paste(false); return; }
@@ -783,7 +821,7 @@ namespace air {
                     if (dst == src) {
                         dst = unique_path(m_path, base_of(src), d);  // copy into its own folder: numbered copy
                     } else if (exists(dst)) {
-                        if (!replace) continue;
+                        if (!replace && !(d && is_dir(dst))) continue;
                         if (d && is_dir(dst)) {
                             // folder onto folder: merge. Files with the same name are replaced, other files stay.
                         } else {
@@ -1021,7 +1059,7 @@ namespace air {
                 const bool one = m_cur < m_list.size();
                 static const char *const sortn[] = {"Name", "Size", "Date"};
                 std::vector<std::string> items = {
-                    "Copy", "Cut", "Paste" + (m_clip.paths.empty() ? std::string() : " (" + std::to_string(m_clip.paths.size()) + ")"), "Delete", "Rename",
+                    "Copy", "Cut", "Paste", "Delete", "Rename",
                     "New folder", "New file", "Edit as text", "Select all", "Clear selection", std::string("Sort: ") + sortn[m_sort], "Go to path", "Storage list", "Eject USB drive", "Exit"};
                 UsbHsFsDevice cur_dev;
                 const bool on_dev = usb_find(m_path, cur_dev);
