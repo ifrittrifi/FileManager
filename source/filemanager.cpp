@@ -819,7 +819,7 @@ namespace air {
                     if (m_clip.move && parent_of(src) == m_path) continue;  // already here
                     std::string dst = join(m_path, base_of(src));
                     if (dst == src) {
-                        dst = unique_path(m_path, base_of(src), d);  // copy into its own folder: numbered copy
+                        continue;  // pasting into the folder it already is in: nothing to do
                     } else if (exists(dst)) {
                         if (!replace && !(d && is_dir(dst))) continue;
                         if (d && is_dir(dst)) {
