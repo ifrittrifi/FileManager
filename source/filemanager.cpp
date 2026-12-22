@@ -256,7 +256,11 @@ namespace air {
             std::function<void(int)> m_done;
             int m_cur = 0;
             Repeat m_up, m_down;
-            bool horiz() const { return m_items.size() >= 2 && m_items.size() <= 3; }  // confirmations: buttons side by side
+            bool horiz() const {
+                if (m_items.size() < 2 || m_items.size() > 3) return false;
+                for (auto &i : m_items) if (i.size() > 12) return false;  // long labels stay in a column
+                return true;
+            }  // confirmations: buttons side by side
 
            public:
             PopupMenu(std::shared_ptr<Menu> prev, std::string title, std::vector<std::string> msg, std::vector<std::string> items,
@@ -892,9 +896,9 @@ namespace air {
                 else msg.push_back(std::to_string(t.size()) + " items");
                 msg.push_back("This cannot be undone.");
                 auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
-                ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Delete?", msg, std::vector<std::string>{"Delete", "Cancel"}, std::vector<bool>{},
+                ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Delete?", msg, std::vector<std::string>{"Cancel", "Delete"}, std::vector<bool>{},
                                                        [self, t](int c) {
-                                                           if (c != 0) return;
+                                                           if (c != 1) return;
                                                            auto job = std::make_shared<std::vector<std::string>>();
                                                            for (auto &p : t) collect_delete(*job, p);
                                                            auto idx = std::make_shared<size_t>(0);
