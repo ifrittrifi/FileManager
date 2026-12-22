@@ -920,7 +920,7 @@ namespace air {
                     // being copied; once the scan is done it shows the real overall progress.
                     if (job->scanning) pct = std::min(1.0f, (float)((double)job->cur_done / (double)job->cur_size));
                     else pct = std::min(1.0f, (float)((double)job->done / (double)job->total));
-                    info = job->cur + "   (" + std::to_string(job->idx) + " / " + std::to_string(job->todo.size()) + (job->scanning ? " files found" : "") + ")";
+                    info = job->cur + "   (" + std::to_string(job->idx) + " / " + std::to_string(job->todo.size()) + (job->scanning ? " files found" : " files") + ")";
                     return job->failed;
                 };
                 auto finish = [self, job](bool cancelled) {
