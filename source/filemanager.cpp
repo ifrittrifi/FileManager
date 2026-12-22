@@ -426,6 +426,8 @@ namespace air {
             // Work units for the single overall bar: every item costs kItem units plus its bytes, so a pile of small files moves the bar too.
             static constexpr u64 kItem = 32768;
             u64 total_work = 0, done_work = 0;
+            u64 small_done = 0;  // finished files under kBig, for the sweeping bar
+            static constexpr u64 kBig = 1ULL << 20;
             std::vector<unsigned char> buf = std::vector<unsigned char>(0x40000);
             ~CopyJob() { if (in) fclose(in); if (out) fclose(out); }
         };
@@ -921,18 +923,21 @@ namespace air {
                         if (n < job->buf.size()) {
                             fclose(job->in); fclose(job->out);
                             job->in = job->out = nullptr;
+                            if (it.size < CopyJob::kBig) job->small_done++;
                             job->idx++;
                             job->done_work += CopyJob::kItem;
                         }
                     }
-                    // One bar that follows the files, not the total: every finished file moves it on. It sweeps 0-100% once per
-                    // kSweep files (a big file moves it smoothly by its own progress), so even a pile of tiny files keeps it running
-                    // instead of sitting at 100%.
+                    // One bar that follows the files. A big file (1 MB or more) gets the whole bar for itself, 0-100% by its own progress.
+                    // Small files sweep it 0-100% once per kSweep files, so a pile of tiny files keeps it moving instead of sitting at 100%.
                     {
                         constexpr double kSweep = 10.0;
-                        const double within = job->in ? (double)job->cur_done / (double)job->cur_size : 0.0;
-                        const double phase = ((double)job->idx + std::min(1.0, within)) / kSweep;
-                        pct = (float)(phase - std::floor(phase));
+                        if (job->in && job->cur_size >= CopyJob::kBig) {
+                            pct = std::min(1.0f, (float)((double)job->cur_done / (double)job->cur_size));
+                        } else {
+                            const double phase = (double)job->small_done / kSweep;
+                            pct = (float)(phase - std::floor(phase));
+                        }
                     }
                     info = job->cur + "   (" + std::to_string(job->idx) + " / " + std::to_string(job->todo.size()) + (job->scanning ? " files found" : " files") + ")";
                     return job->failed;
