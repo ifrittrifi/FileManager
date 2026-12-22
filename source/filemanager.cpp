@@ -4,6 +4,7 @@
 #include "ui_util.hpp"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cerrno>
 #include <cstdarg>
 #include <cmath>
@@ -415,28 +416,38 @@ namespace air {
             u64 total = 1, done = 0;
             bool move = false, failed = false;
             std::string err, cur;
-            std::vector<std::string> remove_after;  // sources of a move that was done by copying
+            std::vector<std::pair<std::string, std::string>> scan;  // folders/files still to look at (src, dst)
+            bool scanning = true, deleting = false;
+            size_t del = 0;  // move by copying: source items still to remove (children first)
+            size_t scanned = 0;
             std::vector<unsigned char> buf = std::vector<unsigned char>(0x40000);
             ~CopyJob() { if (in) fclose(in); if (out) fclose(out); }
         };
 
-        void expand(CopyJob &j, const std::string &src, const std::string &dst) {
-            struct stat st;
-            if (stat(src.c_str(), &st) != 0) return;
-            if (S_ISDIR(st.st_mode)) {
-                j.todo.push_back({src, dst, true, 0});
-                DIR *d = opendir(src.c_str());
-                if (!d) return;
-                std::vector<std::string> names;
-                while (dirent *e = readdir(d)) {
-                    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-                    names.push_back(e->d_name);
+        // Only queues the item; the real walk happens a little per frame inside the job so large folders never freeze the UI.
+        void expand(CopyJob &j, const std::string &src, const std::string &dst) { j.scan.emplace_back(src, dst); }
+
+        // Walks queued items for a limited time. Parents are added to j.todo before their children.
+        void scan_some(CopyJob &j, const std::function<bool()> &over) {
+            while (!j.scan.empty() && !over()) {
+                auto cur = j.scan.back();
+                j.scan.pop_back();
+                struct stat st;
+                if (stat(cur.first.c_str(), &st) != 0) continue;
+                j.scanned++;
+                if (S_ISDIR(st.st_mode)) {
+                    j.todo.push_back({cur.first, cur.second, true, 0});
+                    DIR *d = opendir(cur.first.c_str());
+                    if (!d) continue;
+                    while (dirent *e = readdir(d)) {
+                        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                        j.scan.emplace_back(join(cur.first, e->d_name), join(cur.second, e->d_name));
+                    }
+                    closedir(d);
+                } else {
+                    j.todo.push_back({cur.first, cur.second, false, (u64)st.st_size});
+                    j.total += (u64)st.st_size;
                 }
-                closedir(d);
-                for (auto &n : names) expand(j, join(src, n), join(dst, n));
-            } else {
-                j.todo.push_back({src, dst, false, (u64)st.st_size});
-                j.total += (u64)st.st_size;
             }
         }
 
@@ -837,19 +848,37 @@ namespace air {
                     }
                     if (m_clip.move && rename(src.c_str(), dst.c_str()) == 0) continue;  // same card: instant
                     expand(*job, src, dst);
-                    if (m_clip.move) job->remove_after.push_back(src);
                 }
                 if (m_clip.move) m_clip.paths.clear();
-                if (job->todo.empty()) { reload(); return; }
+                if (job->scan.empty()) { reload(); return; }
                 auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
                 auto step = [job](float &pct, std::string &info) -> bool {
-                    u64 budget = 8ULL << 20;
-                    while (budget > 0 && job->idx < job->todo.size() && !job->failed) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    auto over = [&t0]() { return std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(25); };
+                    if (job->scanning) {
+                        scan_some(*job, over);
+                        if (!job->scan.empty()) {
+                            pct = 0.0f;
+                            info = "Scanning...   " + std::to_string(job->scanned) + " items";
+                            return false;
+                        }
+                        job->scanning = false;
+                    }
+                    if (job->failed) return true;
+                    if (job->idx >= job->todo.size()) {
+                        // move across cards: the copy is done, now remove the sources (children first)
+                        if (!job->move) return true;
+                        if (!job->deleting) { job->deleting = true; job->del = job->todo.size(); }
+                        while (job->del > 0 && !over()) { job->del--; remove_one(job->todo[job->del].src); }
+                        pct = 1.0f;
+                        info = "Removing source...   " + std::to_string(job->del) + " left";
+                        return job->del == 0;
+                    }
+                    while (job->idx < job->todo.size() && !job->failed && !over()) {
                         auto &it = job->todo[job->idx];
                         if (it.dir) {
                             if (mkdir(it.dst.c_str(), 0777) != 0 && !is_dir(it.dst)) { job->failed = true; job->err = "Cannot create " + it.dst; break; }
                             job->idx++;
-                            budget = budget > 4096 ? budget - 4096 : 0;
                             continue;
                         }
                         if (!job->in) {
@@ -861,7 +890,6 @@ namespace air {
                         const size_t n = fread(job->buf.data(), 1, job->buf.size(), job->in);
                         if (n > 0 && fwrite(job->buf.data(), 1, n, job->out) != n) { job->failed = true; job->err = "Writing failed (SD card full?)"; break; }
                         job->done += n;
-                        budget = budget > n ? budget - n : 0;
                         if (n < job->buf.size()) {
                             fclose(job->in); fclose(job->out);
                             job->in = job->out = nullptr;
@@ -870,19 +898,11 @@ namespace air {
                     }
                     pct = std::min(1.0f, (float)((double)job->done / (double)job->total));
                     info = job->cur + "   (" + std::to_string(job->idx) + " / " + std::to_string(job->todo.size()) + ")";
-                    return job->failed || job->idx >= job->todo.size();
+                    return job->failed;
                 };
                 auto finish = [self, job](bool cancelled) {
                     if (job->in) { fclose(job->in); job->in = nullptr; }
                     if (job->out) { fclose(job->out); job->out = nullptr; }
-                    const bool ok = !cancelled && !job->failed;
-                    if (ok && job->move) {
-                        for (auto &s : job->remove_after) {
-                            std::vector<std::string> all;
-                            collect_delete(all, s);
-                            for (auto &p : all) remove_one(p);
-                        }
-                    }
                     self->reload();
                     if (job->failed) show_message("Paste", job->err);
                 };
@@ -900,19 +920,47 @@ namespace air {
                 ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Delete?", msg, std::vector<std::string>{"Cancel", "Delete"}, std::vector<bool>{},
                                                        [self, t](int c) {
                                                            if (c != 1) return;
+                                                           // Walk the tree a little per frame (parents first), then remove it backwards (children first).
                                                            auto job = std::make_shared<std::vector<std::string>>();
-                                                           for (auto &p : t) collect_delete(*job, p);
+                                                           auto stack = std::make_shared<std::vector<std::string>>(t.rbegin(), t.rend());
                                                            auto idx = std::make_shared<size_t>(0);
                                                            auto fail = std::make_shared<std::string>();
-                                                           auto step = [job, idx, fail](float &pct, std::string &info) -> bool {
-                                                               for (int k = 0; k < 150 && *idx < job->size(); k++, (*idx)++) {
+                                                           auto step = [job, stack, idx, fail](float &pct, std::string &info) -> bool {
+                                                               const auto t0 = std::chrono::steady_clock::now();
+                                                               auto over = [&t0]() { return std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(25); };
+                                                               if (!stack->empty()) {
+                                                                   while (!stack->empty() && !over()) {
+                                                                       const std::string p = stack->back();
+                                                                       stack->pop_back();
+                                                                       struct stat st;
+                                                                       if (lstat(p.c_str(), &st) != 0) continue;
+                                                                       job->push_back(p);
+                                                                       if (!S_ISDIR(st.st_mode)) continue;
+                                                                       DIR *d = opendir(p.c_str());
+                                                                       if (!d) continue;
+                                                                       while (dirent *e = readdir(d)) {
+                                                                           if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                                                                           stack->push_back(join(p, e->d_name));
+                                                                       }
+                                                                       closedir(d);
+                                                                   }
+                                                                   if (!stack->empty()) {
+                                                                       pct = 0.0f;
+                                                                       info = "Scanning...   " + std::to_string(job->size()) + " items";
+                                                                       return false;
+                                                                   }
+                                                                   *idx = job->size();
+                                                               }
+                                                               const size_t total = job->size();
+                                                               while (*idx > 0 && !over()) {
+                                                                   (*idx)--;
                                                                    if (!remove_one((*job)[*idx])) {
                                                                        if (fail->empty()) *fail = "Could not delete " + (*job)[*idx];
                                                                    }
                                                                }
-                                                               pct = job->empty() ? 1.0f : (float)*idx / (float)job->size();
-                                                               info = *idx < job->size() ? base_of((*job)[*idx]) : "";
-                                                               return *idx >= job->size();
+                                                               pct = total == 0 ? 1.0f : (float)(total - *idx) / (float)total;
+                                                               info = *idx > 0 ? base_of((*job)[*idx - 1]) : "";
+                                                               return *idx == 0;
                                                            };
                                                            ChangeMenu(std::make_shared<ProgressMenu>(get_current_menu(), "Deleting", step, [self, fail](bool) {
                                                                self->m_marked.clear();
