@@ -869,20 +869,21 @@ namespace air {
                     // copy gets most of it. The very first frames scan a head start so the copy has something to chew on.
                     if (job->scanning) {
                         const size_t backlog = job->todo.size() - job->idx;
-                        const bool starter = !job->started && backlog < 60;
-                        const int ms = starter ? 120 : (backlog < 60 ? 18 : 8);
+                        const bool starter = !job->started && backlog < 200;
+                        const int ms = starter ? 150 : (backlog < 200 ? 18 : 8);
                         const auto ts = std::chrono::steady_clock::now();
                         scan_some(*job, [&ts, ms, starter, job]() {
-                            if (starter && job->todo.size() >= 60) return true;
+                            if (starter && job->todo.size() >= 200) return true;
                             return std::chrono::steady_clock::now() - ts > std::chrono::milliseconds(ms);
                         });
                         if (job->scan.empty()) job->scanning = false;
                         if (!starter) job->started = true;
-                        else if (job->todo.size() >= 60) job->started = true;
+                        else if (job->todo.size() >= 200) job->started = true;
                     }
                     t0 = std::chrono::steady_clock::now();  // the copy gets its own slice, whatever the scan used
                     if (job->failed) return true;
-                    if (job->scanning && job->idx >= job->todo.size()) {
+                    // Keep a lead of found files ahead of the copy while scanning, so the overall bar has a real total to follow.
+                    if (job->scanning && job->todo.size() - job->idx < 100 && !job->in) {
                         pct = job->pct_shown;
                         info = "Scanning...   " + std::to_string(job->scanned) + " items";
                         return false;
@@ -930,7 +931,7 @@ namespace air {
                         u64 est = job->total_work;
                         if (job->scanning && !job->todo.empty()) est += (u64)job->scan.size() * (job->total_work / job->todo.size());
                         float f = est ? (float)((double)job->done_work / (double)est) : 0.0f;
-                        if (job->scanning) f = std::min(f, 0.98f);
+                        if (job->scanning) f = std::min(f, 0.90f);
                         job->pct_shown = std::max(job->pct_shown, std::min(1.0f, f));
                         pct = job->pct_shown;
                     }
