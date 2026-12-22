@@ -420,6 +420,7 @@ namespace air {
             bool scanning = true, deleting = false;
             size_t del = 0;  // move by copying: source items still to remove (children first)
             size_t scanned = 0;
+            float pct_shown = 0.0f;
             std::vector<unsigned char> buf = std::vector<unsigned char>(0x40000);
             ~CopyJob() { if (in) fclose(in); if (out) fclose(out); }
         };
@@ -855,17 +856,20 @@ namespace air {
                 auto step = [job](float &pct, std::string &info) -> bool {
                     const auto t0 = std::chrono::steady_clock::now();
                     auto over = [&t0]() { return std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(25); };
+                    // The scan runs in the background of the copy: a few ms of every frame look for more items, the rest copies
+                    // what has been found so far. Items are queued parents first, so copying never gets ahead of the folders.
                     if (job->scanning) {
-                        scan_some(*job, over);
-                        if (!job->scan.empty()) {
-                            pct = 0.0f;
-                            info = "Scanning...   " + std::to_string(job->scanned) + " items";
-                            return false;
-                        }
-                        job->scanning = false;
+                        const auto ts = std::chrono::steady_clock::now();
+                        scan_some(*job, [&ts]() { return std::chrono::steady_clock::now() - ts > std::chrono::milliseconds(8); });
+                        if (job->scan.empty()) job->scanning = false;
                     }
                     if (job->failed) return true;
-                    if (job->idx >= job->todo.size()) {
+                    if (job->scanning && job->idx >= job->todo.size()) {
+                        pct = job->pct_shown;
+                        info = "Scanning...   " + std::to_string(job->scanned) + " items";
+                        return false;
+                    }
+                    if (!job->scanning && job->idx >= job->todo.size()) {
                         // move across cards: the copy is done, now remove the sources (children first)
                         if (!job->move) return true;
                         if (!job->deleting) { job->deleting = true; job->del = job->todo.size(); }
@@ -896,8 +900,10 @@ namespace air {
                             job->idx++;
                         }
                     }
-                    pct = std::min(1.0f, (float)((double)job->done / (double)job->total));
-                    info = job->cur + "   (" + std::to_string(job->idx) + " / " + std::to_string(job->todo.size()) + ")";
+                    // the total grows while the scan is still running, so never let the bar go backwards
+                    job->pct_shown = std::max(job->pct_shown, std::min(1.0f, (float)((double)job->done / (double)job->total)));
+                    pct = job->pct_shown;
+                    info = job->cur + "   (" + std::to_string(job->idx) + " / " + std::to_string(job->todo.size()) + (job->scanning ? "+" : "") + ")";
                     return job->failed;
                 };
                 auto finish = [self, job](bool cancelled) {
@@ -920,37 +926,43 @@ namespace air {
                 ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Delete?", msg, std::vector<std::string>{"Cancel", "Delete"}, std::vector<bool>{},
                                                        [self, t](int c) {
                                                            if (c != 1) return;
-                                                           // Walk the tree a little per frame (parents first), then remove it backwards (children first).
-                                                           auto job = std::make_shared<std::vector<std::string>>();
+                                                           // Files are removed as soon as the walk finds them; folders are kept and removed
+                                                           // afterwards, last found first, so a folder is always empty by then.
+                                                           auto job = std::make_shared<std::vector<std::string>>();  // folders, parents first
                                                            auto stack = std::make_shared<std::vector<std::string>>(t.rbegin(), t.rend());
                                                            auto idx = std::make_shared<size_t>(0);
+                                                           auto nfiles = std::make_shared<size_t>(0);
                                                            auto fail = std::make_shared<std::string>();
-                                                           auto step = [job, stack, idx, fail](float &pct, std::string &info) -> bool {
+                                                           auto started = std::make_shared<bool>(false);
+                                                           auto step = [job, stack, idx, nfiles, fail, started](float &pct, std::string &info) -> bool {
                                                                const auto t0 = std::chrono::steady_clock::now();
                                                                auto over = [&t0]() { return std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(25); };
-                                                               if (!stack->empty()) {
-                                                                   while (!stack->empty() && !over()) {
-                                                                       const std::string p = stack->back();
-                                                                       stack->pop_back();
-                                                                       struct stat st;
-                                                                       if (lstat(p.c_str(), &st) != 0) continue;
-                                                                       job->push_back(p);
-                                                                       if (!S_ISDIR(st.st_mode)) continue;
-                                                                       DIR *d = opendir(p.c_str());
-                                                                       if (!d) continue;
-                                                                       while (dirent *e = readdir(d)) {
-                                                                           if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-                                                                           stack->push_back(join(p, e->d_name));
-                                                                       }
-                                                                       closedir(d);
+                                                               while (!stack->empty() && !over()) {
+                                                                   const std::string p = stack->back();
+                                                                   stack->pop_back();
+                                                                   struct stat st;
+                                                                   if (lstat(p.c_str(), &st) != 0) continue;
+                                                                   if (!S_ISDIR(st.st_mode)) {
+                                                                       if (!remove_one(p) && fail->empty()) *fail = "Could not delete " + p;
+                                                                       (*nfiles)++;
+                                                                       info = base_of(p);
+                                                                       continue;
                                                                    }
-                                                                   if (!stack->empty()) {
-                                                                       pct = 0.0f;
-                                                                       info = "Scanning...   " + std::to_string(job->size()) + " items";
-                                                                       return false;
+                                                                   job->push_back(p);
+                                                                   DIR *d = opendir(p.c_str());
+                                                                   if (!d) continue;
+                                                                   while (dirent *e = readdir(d)) {
+                                                                       if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                                                                       stack->push_back(join(p, e->d_name));
                                                                    }
-                                                                   *idx = job->size();
+                                                                   closedir(d);
                                                                }
+                                                               if (!stack->empty()) {
+                                                                   pct = 0.0f;
+                                                                   info = "Deleting...   " + std::to_string(*nfiles) + " files, still scanning";
+                                                                   return false;
+                                                               }
+                                                               if (!*started) { *started = true; *idx = job->size(); }
                                                                const size_t total = job->size();
                                                                while (*idx > 0 && !over()) {
                                                                    (*idx)--;
