@@ -703,7 +703,7 @@ namespace air {
             struct Clip { std::vector<std::string> paths; bool move = false; } m_clip;
             Repeat m_up, m_down;
             u32 m_usb_tick = 0;
-            static constexpr int kRows = 10;
+            static constexpr int kRows = 12;  // rows are 80% as tall, so two more fit
 
             void reload(const std::string &select = "") {
                 m_list.clear();
@@ -776,7 +776,7 @@ namespace air {
                 const std::string p = join(m_path, e.name);
                 if (e.dir) { enter_dir(p); return; }
                 if (is_text_ext(ext_of(e.name))) { open_editor(p); return; }
-                show_message(e.name.c_str(), fmt_size(e.size) + "  " + fmt_date(e.mtime) + "\nNot a known text type. Use Y > Edit as text to open it anyway.");
+                show_message(e.name.c_str(), fmt_size(e.size) + "  " + fmt_date(e.mtime) + "\nNot a known text type. Use + > Edit as text to open it anyway.");
             }
             void open_editor(const std::string &p) {
                 dlog("edit: %s", p.c_str());
@@ -1130,9 +1130,8 @@ namespace air {
                 else if ((kd & HidNpadButton_X) && m_cur < m_list.size()) {
                     const std::string &n = m_list[m_cur].name;
                     if (!m_marked.erase(n)) m_marked.insert(n);
-                } else if (kd & HidNpadButton_Y) options();
+                } else if (kd & HidNpadButton_Plus) options();  // + opens Options (Exit is inside it)
                 else if (kd & HidNpadButton_Minus) reload();
-                else if (kd & HidNpadButton_Plus) request_exit();
             }
             virtual void Draw(NVGcontext *vg, u64 ns) override {
                 if (m_home) { draw_home(vg, ns); return; }
@@ -1142,7 +1141,7 @@ namespace air {
                 snprintf(t, sizeof(t), "%u items%s", (u32)m_list.size(), m_marked.empty() ? "" : ("   " + std::to_string(m_marked.size()) + " marked").c_str());
                 text(vg, kW - 40, 38, 20, nvgRGB(170, 176, 195), t, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
                 line(vg, 72);
-                const float y0 = 84, rowh = 54;
+                const float y0 = 84, rowh = 54.0f * 0.8f;
                 if (m_list.empty()) text(vg, kW / 2, 340, 28, nvgRGBA(255, 255, 255, 120), "Empty folder", NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
                 for (int r = 0; r < kRows; r++) {
                     const size_t i = m_top + (size_t)r;
@@ -1166,12 +1165,13 @@ namespace air {
                             nvgStroke(vg);
                         }
                     }
-                    if (e.dir) draw_folder_icon(vg, 48, y + 8);
-                    else draw_file_icon(vg, 48, y + 8, is_text_ext(ext_of(e.name)));
-                    clip_text(vg, 104, y + rowh / 2 - 2, 700, 24, nvgRGB(255, 255, 255), e.name.c_str());
-                    if (!e.dir) text(vg, 1020, y + rowh / 2 - 2, 20, nvgRGB(200, 205, 220), fmt_size(e.size).c_str(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
-                    else text(vg, 1020, y + rowh / 2 - 2, 20, nvgRGBA(200, 205, 220, 130), "folder", NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
-                    text(vg, kW - 50, y + rowh / 2 - 2, 18, nvgRGB(160, 166, 185), fmt_date(e.mtime).c_str(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+                    const float iy = y + (rowh - 4.0f - 32.0f) / 2.0f;  // icon centred in the row
+                    if (e.dir) draw_folder_icon(vg, 48, iy);
+                    else draw_file_icon(vg, 48, iy, is_text_ext(ext_of(e.name)));
+                    clip_text(vg, 104, y + rowh / 2 - 2, 700, 24 * 0.9f, nvgRGB(255, 255, 255), e.name.c_str());
+                    if (!e.dir) text(vg, 1020, y + rowh / 2 - 2, 20 * 0.9f, nvgRGB(200, 205, 220), fmt_size(e.size).c_str(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+                    else text(vg, 1020, y + rowh / 2 - 2, 20 * 0.9f, nvgRGBA(200, 205, 220, 130), "folder", NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+                    text(vg, kW - 50, y + rowh / 2 - 2, 18 * 0.9f, nvgRGB(160, 166, 185), fmt_date(e.mtime).c_str(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
                 }
                 if (m_list.size() > (size_t)kRows) {  // scroll bar
                     const float th = kRows * rowh - 4;
@@ -1183,7 +1183,7 @@ namespace air {
                     nvgFill(vg);
                 }
                 line(vg, 640);
-                std::string hint = "A Open   B Up   X Mark   Y Options   - Refresh   L/R Page   + Exit";
+                std::string hint = "A Open   B Up   X Mark   + Options   - Refresh   L/R Page";
                 if (!m_clip.paths.empty()) hint = std::string(m_clip.move ? "Cut" : "Copied") + ": " + std::to_string(m_clip.paths.size()) + " item(s) - open Options to paste        " + hint;
                 clip_text(vg, 40, 678, kW - 80, 19, nvgRGBA(255, 255, 255, 170), hint.c_str());
             }
