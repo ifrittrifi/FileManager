@@ -422,6 +422,7 @@ namespace air {
             size_t scanned = 0;
             float pct_shown = 0.0f;
             bool started = false;
+            u64 cur_size = 1, cur_done = 0;  // the file being copied
             std::vector<unsigned char> buf = std::vector<unsigned char>(0x40000);
             ~CopyJob() { if (in) fclose(in); if (out) fclose(out); }
         };
@@ -877,7 +878,7 @@ namespace air {
                     t0 = std::chrono::steady_clock::now();  // the copy gets its own slice, whatever the scan used
                     if (job->failed) return true;
                     if (job->scanning && job->idx >= job->todo.size()) {
-                        pct = job->pct_shown;
+                        pct = 0.0f;
                         info = "Scanning...   " + std::to_string(job->scanned) + " items";
                         return false;
                     }
@@ -902,19 +903,23 @@ namespace air {
                             job->out = fopen(it.dst.c_str(), "wb");
                             if (!job->in || !job->out) { job->failed = true; job->err = "Cannot open " + (job->in ? it.dst : it.src); break; }
                             job->cur = base_of(it.src);
+                            job->cur_size = std::max<u64>(1, it.size);
+                            job->cur_done = 0;
                         }
                         const size_t n = fread(job->buf.data(), 1, job->buf.size(), job->in);
                         if (n > 0 && fwrite(job->buf.data(), 1, n, job->out) != n) { job->failed = true; job->err = "Writing failed (SD card full?)"; break; }
                         job->done += n;
+                        job->cur_done += n;
                         if (n < job->buf.size()) {
                             fclose(job->in); fclose(job->out);
                             job->in = job->out = nullptr;
                             job->idx++;
                         }
                     }
-                    // the total grows while the scan is still running, so never let the bar go backwards
-                    job->pct_shown = std::max(job->pct_shown, std::min(1.0f, (float)((double)job->done / (double)job->total)));
-                    pct = job->pct_shown;
+                    // While the scan is running the overall total is not known yet (it keeps growing), so the bar follows the file
+                    // being copied; once the scan is done it shows the real overall progress.
+                    if (job->scanning) pct = std::min(1.0f, (float)((double)job->cur_done / (double)job->cur_size));
+                    else pct = std::min(1.0f, (float)((double)job->done / (double)job->total));
                     info = job->cur + "   (" + std::to_string(job->idx) + " / " + std::to_string(job->todo.size()) + (job->scanning ? "+" : "") + ")";
                     return job->failed;
                 };
