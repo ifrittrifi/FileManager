@@ -362,19 +362,31 @@ namespace air {
             std::function<void(bool)> m_finish;                    // argument: cancelled
             float m_pct = 0;
             std::string m_info;
+            bool m_awake = false;  // screen dimming / auto sleep held off while the job runs
+
+            void keep_awake(bool on) {
+                if (m_awake == on) return;
+                m_awake = on;
+                appletSetMediaPlaybackState(on);
+            }
 
            public:
             ProgressMenu(std::shared_ptr<Menu> prev, std::string title, std::function<bool(float &, std::string &)> step, std::function<void(bool)> finish)
-                : Menu(prev), m_title(std::move(title)), m_step(std::move(step)), m_finish(std::move(finish)) {}
+                : Menu(prev), m_title(std::move(title)), m_step(std::move(step)), m_finish(std::move(finish)) {
+                keep_awake(true);
+            }
+            ~ProgressMenu() { keep_awake(false); }
             virtual void Update(u64 ns) override {
                 if (PadButtonsDown() & (HidNpadButton_B | HidNpadButton_X)) {
                     auto f = m_finish;
+                    keep_awake(false);
                     ReturnToPreviousMenu();
                     if (f) f(true);
                     return;
                 }
                 if (m_step(m_pct, m_info)) {
                     auto f = m_finish;
+                    keep_awake(false);
                     ReturnToPreviousMenu();
                     if (f) f(false);
                 }
