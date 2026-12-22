@@ -256,11 +256,7 @@ namespace air {
             std::function<void(int)> m_done;
             int m_cur = 0;
             Repeat m_up, m_down;
-            bool horiz() const {
-                if (m_items.size() < 2 || m_items.size() > 3) return false;
-                for (auto &i : m_items) if (i.size() > 12) return false;  // long labels stay in a column
-                return true;
-            }  // confirmations: buttons side by side
+            bool horiz() const { return m_items.size() >= 2 && m_items.size() <= 3; }  // confirmations: side by side, Cancel first (left)  // confirmations: buttons side by side
 
            public:
             PopupMenu(std::shared_ptr<Menu> prev, std::string title, std::vector<std::string> msg, std::vector<std::string> items,
@@ -304,7 +300,12 @@ namespace air {
                 nvgFillColor(vg, nvgRGBA(0, 0, 0, 150));
                 nvgFill(vg);
                 const float rowh = 46.0f;
-                const float w = 560.0f;
+                float w = 560.0f;
+                if (horiz()) {  // wide enough for the longest label on every button
+                    size_t longest = 0;
+                    for (auto &i : m_items) longest = std::max(longest, i.size());
+                    w = std::min(1180.0f, std::max(560.0f, (float)m_items.size() * ((float)longest * 14.0f + 48.0f) + 36.0f));
+                }
                 const float msgh = m_msg.empty() ? 0.0f : m_msg.size() * 30.0f + 10.0f;
                 const float visible = horiz() ? 1.0f : std::min<float>((float)m_items.size(), 9.0f);
                 const float h = 74.0f + msgh + visible * rowh + 16.0f;
@@ -584,10 +585,10 @@ namespace air {
                 if (!modified()) { close(); return; }
                 auto self = std::static_pointer_cast<TextEditorMenu>(get_current_menu());
                 ChangeMenu(std::make_shared<PopupMenu>(get_current_menu(), "Unsaved changes", std::vector<std::string>{base_of(m_path)},
-                                                       std::vector<std::string>{"Save and close", "Close without saving", "Keep editing"}, std::vector<bool>{},
+                                                       std::vector<std::string>{"Keep editing", "Save and close", "Close without saving"}, std::vector<bool>{},
                                                        [self](int c) {
-                                                           if (c == 0) { if (self->save()) self->close(); }
-                                                           else if (c == 1) self->close();
+                                                           if (c == 1) { if (self->save()) self->close(); }
+                                                           else if (c == 2) self->close();
                                                        }));
             }
             NVGcolor color_for(const std::string &l, bool &key_part, size_t &eq) const {
