@@ -421,6 +421,7 @@ namespace air {
             size_t del = 0;  // move by copying: source items still to remove (children first)
             size_t scanned = 0;
             float pct_shown = 0.0f;
+            bool started = false;
             std::vector<unsigned char> buf = std::vector<unsigned char>(0x40000);
             ~CopyJob() { if (in) fclose(in); if (out) fclose(out); }
         };
@@ -854,15 +855,26 @@ namespace air {
                 if (job->scan.empty()) { reload(); return; }
                 auto self = std::static_pointer_cast<BrowserMenu>(get_current_menu());
                 auto step = [job](float &pct, std::string &info) -> bool {
-                    const auto t0 = std::chrono::steady_clock::now();
-                    auto over = [&t0]() { return std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(25); };
+                    auto t0 = std::chrono::steady_clock::now();
+                    auto over = [&t0]() { return std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(20); };
                     // The scan runs in the background of the copy: a few ms of every frame look for more items, the rest copies
                     // what has been found so far. Items are queued parents first, so copying never gets ahead of the folders.
+                    // Balance: while few items are waiting to be copied the scan gets most of the frame, once enough are queued the
+                    // copy gets most of it. The very first frames scan a head start so the copy has something to chew on.
                     if (job->scanning) {
+                        const size_t backlog = job->todo.size() - job->idx;
+                        const bool starter = !job->started && backlog < 60;
+                        const int ms = starter ? 120 : (backlog < 60 ? 18 : 8);
                         const auto ts = std::chrono::steady_clock::now();
-                        scan_some(*job, [&ts]() { return std::chrono::steady_clock::now() - ts > std::chrono::milliseconds(8); });
+                        scan_some(*job, [&ts, ms, starter, job]() {
+                            if (starter && job->todo.size() >= 60) return true;
+                            return std::chrono::steady_clock::now() - ts > std::chrono::milliseconds(ms);
+                        });
                         if (job->scan.empty()) job->scanning = false;
+                        if (!starter) job->started = true;
+                        else if (job->todo.size() >= 60) job->started = true;
                     }
+                    t0 = std::chrono::steady_clock::now();  // the copy gets its own slice, whatever the scan used
                     if (job->failed) return true;
                     if (job->scanning && job->idx >= job->todo.size()) {
                         pct = job->pct_shown;
